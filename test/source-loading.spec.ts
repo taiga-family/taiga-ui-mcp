@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
 import {afterEach, beforeEach, describe, it, mock} from 'node:test';
-import {setImmediate as nextMacrotask} from 'node:timers/promises';
+import {setImmediate as nextMacrotask, setTimeout as sleep} from 'node:timers/promises';
 
-import {ensureSourceLoaded, setSourceUrl} from '../src/server/fetch.js';
+import {
+    ensureSourceLoaded,
+    isSourceLoaded,
+    preloadSource,
+    setSourceUrl,
+} from '../src/server/fetch.js';
 import {state} from '../src/server/server.js';
 
 const HOUR = 60 * 60 * 1000;
@@ -46,12 +51,21 @@ async function callConcurrently(times: number): Promise<void> {
     await Promise.all(Array.from({length: times}, async () => ensureSourceLoaded()));
 }
 
+async function waitUntil(condition: () => boolean): Promise<void> {
+    for (let attempt = 0; attempt < 200 && !condition(); attempt++) {
+        await sleep(5);
+    }
+
+    assert.ok(condition(), 'condition was not met in time');
+}
+
 describe('ensureSourceLoaded', {timeout: 10_000}, () => {
     beforeEach(() => {
         // Start every test far past any retry window left over by the previous one
         now += 24 * HOUR;
         mock.method(Date, 'now', () => now);
         mock.method(console, 'error', () => {});
+        mock.method(console, 'warn', () => {});
         state.sections = [];
         state.lastLoadedAt = undefined;
         setSourceUrl('https://docs.test/llms-full.txt');
@@ -64,10 +78,27 @@ describe('ensureSourceLoaded', {timeout: 10_000}, () => {
     it('downloads the docs once for concurrent callers on a cold start', async () => {
         const fetchMock = mock.method(globalThis, 'fetch', serve(doc('Button', 'Input')));
 
+        assert.equal(isSourceLoaded(), false);
+
         await callConcurrently(10);
 
         assert.equal(fetchMock.mock.callCount(), 1);
         assert.equal(state.sections.length, 2);
+        assert.equal(isSourceLoaded(), true);
+    });
+
+    it('keeps retrying a failed preload until the docs load', async () => {
+        const fetchMock = mock.method(globalThis, 'fetch', serve('down', 503));
+
+        preloadSource({retry: true, retryMs: 10});
+        await waitUntil(() => fetchMock.mock.callCount() >= 2);
+
+        assert.equal(isSourceLoaded(), false);
+
+        fetchMock.mock.mockImplementation(serve(doc('Button')));
+        await waitUntil(isSourceLoaded);
+
+        assert.equal(state.sections.length, 1);
     });
 
     it('requests the configured source URL verbatim, query string included', async () => {

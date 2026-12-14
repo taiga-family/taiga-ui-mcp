@@ -1,91 +1,22 @@
 import assert from 'node:assert/strict';
-import {type ChildProcessWithoutNullStreams, spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {createServer, type IncomingMessage, request} from 'node:http';
-import {createServer as createNetServer, type Server as NetServer} from 'node:net';
+import {createServer, get, type IncomingMessage, request} from 'node:http';
+import {createServer as createNetServer} from 'node:net';
 import {after, before, describe, it} from 'node:test';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {fileURLToPath} from 'node:url';
 
-// Runs against the build output: `npm test` builds before running the specs
-const ENTRY = fileURLToPath(new URL('../dist/index.js', import.meta.url));
+import {freePort, listen, startHttpServer, waitForProbe} from './http-harness.js';
+
 const DOCS = ['# Taiga UI', '', '# components/Button', '', 'Button docs', ''].join('\n');
 
 const docs = createServer((_req, res) => {
     res.end(DOCS);
 });
 
-interface RunningServer {
-    child: ChildProcessWithoutNullStreams;
-    output(): string;
-}
-
-async function listen(
-    server: NetServer | ReturnType<typeof createServer>,
-): Promise<number> {
-    await new Promise<void>((resolve) => {
-        server.listen(0, '127.0.0.1', resolve);
-    });
-
-    const address = server.address();
-
-    assert.ok(address && typeof address === 'object');
-
-    return address.port;
-}
-
-async function freePort(): Promise<number> {
-    const probe = createNetServer();
-    const port = await listen(probe);
-
-    await new Promise((resolve) => {
-        probe.close(resolve);
-    });
-
-    return port;
-}
-
-function startServer(port: number, docsPort: number): RunningServer {
-    const child = spawn(process.execPath, [
-        ENTRY,
-        '--transport',
-        'http',
-        '--host',
-        '127.0.0.1',
-        '--port',
-        String(port),
-        `--source-url=http://127.0.0.1:${docsPort}/llms-full.txt`,
-    ]);
-
-    let output = '';
-
-    child.stdout.on('data', (chunk: Buffer) => {
-        output += chunk.toString();
-    });
-    child.stderr.on('data', (chunk: Buffer) => {
-        output += chunk.toString();
-    });
-
-    return {child, output: () => output};
-}
-
-async function waitForHealth(port: number): Promise<void> {
-    for (let attempt = 0; attempt < 100; attempt++) {
-        try {
-            const response = await fetch(`http://127.0.0.1:${port}/health`);
-
-            if (response.ok) {
-                return;
-            }
-        } catch {
-            // not listening yet
-        }
-
-        await sleep(100);
-    }
-
-    assert.fail('server did not become healthy');
-}
+const brokenDocs = createServer((_req, res) => {
+    res.writeHead(503);
+    res.end();
+});
 
 async function readBody(response: IncomingMessage): Promise<string> {
     let body = '';
@@ -98,20 +29,23 @@ async function readBody(response: IncomingMessage): Promise<string> {
 }
 
 describe('HTTP server lifecycle', () => {
-    let docsPort = 0;
+    let docsUrl = '';
+    let brokenDocsUrl = '';
 
     before(async () => {
-        docsPort = await listen(docs);
+        docsUrl = `http://127.0.0.1:${await listen(docs)}/llms-full.txt`;
+        brokenDocsUrl = `http://127.0.0.1:${await listen(brokenDocs)}/llms-full.txt`;
     });
 
     after(() => {
         docs.close();
+        brokenDocs.close();
     });
 
     it('exits with a clear error when the port is taken', {timeout: 20_000}, async () => {
         const blocker = createNetServer();
         const port = await listen(blocker);
-        const {child, output} = startServer(port, docsPort);
+        const {child, output} = startHttpServer(port, docsUrl);
 
         try {
             const [code] = await once(child, 'exit');
@@ -125,14 +59,77 @@ describe('HTTP server lifecycle', () => {
     });
 
     it(
+        'is live but not ready while the docs cannot be loaded',
+        {timeout: 20_000},
+        async () => {
+            const {child, port} = startHttpServer(await freePort(), brokenDocsUrl);
+
+            try {
+                await waitForProbe(port, '/health');
+
+                const ready = await fetch(`http://127.0.0.1:${port}/ready`);
+
+                assert.equal(ready.status, 503);
+            } finally {
+                child.kill('SIGKILL');
+            }
+        },
+    );
+
+    it(
+        'becomes ready once the docs are loaded and keeps idle connections for 65 s',
+        {timeout: 20_000},
+        async () => {
+            const {child, port} = startHttpServer(await freePort(), docsUrl);
+
+            try {
+                await waitForProbe(port, '/ready');
+
+                const [response] = (await once(
+                    get(`http://127.0.0.1:${port}/health`),
+                    'response',
+                )) as [IncomingMessage];
+
+                await readBody(response);
+
+                assert.equal(response.headers['keep-alive'], 'timeout=65');
+            } finally {
+                child.kill('SIGKILL');
+            }
+        },
+    );
+
+    it('logs rejected MCP requests', {timeout: 20_000}, async () => {
+        const {child, port, output} = startHttpServer(await freePort(), docsUrl);
+
+        try {
+            await waitForProbe(port, '/health');
+
+            const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'text/plain',
+                    Accept: 'application/json, text/event-stream',
+                },
+                body: '{}',
+            });
+
+            assert.equal(response.status, 415);
+            await sleep(200);
+            assert.match(output(), /MCP request failed: Error: Unsupported Media Type/);
+        } finally {
+            child.kill('SIGKILL');
+        }
+    });
+
+    it(
         'lets an in-flight request finish on SIGTERM, then exits with 0',
         {timeout: 20_000},
         async () => {
-            const port = await freePort();
-            const {child} = startServer(port, docsPort);
+            const {child, port} = startHttpServer(await freePort(), docsUrl);
 
             try {
-                await waitForHealth(port);
+                await waitForProbe(port, '/ready');
 
                 const body = JSON.stringify({
                     jsonrpc: '2.0',

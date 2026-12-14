@@ -1,4 +1,4 @@
-import {logError} from '../utils/logger.js';
+import {logError, logInfo} from '../utils/logger.js';
 import {parseContent} from '../utils/parse-content.js';
 import {state} from './server.js';
 
@@ -6,6 +6,8 @@ import {state} from './server.js';
 const REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
 // After a failed refresh the cached docs keep being served; retry at most this often
 const RETRY_INTERVAL_MS = 5 * 60 * 1000;
+// Until the first load succeeds, `preloadSource({retry: true})` retries this often
+const PRELOAD_RETRY_MS = 30 * 1000;
 // Upper bound for one download, so a hanging docs host cannot stall callers indefinitely
 const FETCH_TIMEOUT_MS = 60 * 1000;
 let configuredSourceUrl: string | undefined;
@@ -14,6 +16,10 @@ let nextRetryAt = 0;
 
 export function setSourceUrl(url: string): void {
     configuredSourceUrl = url;
+}
+
+export function isSourceLoaded(): boolean {
+    return state.sections.length > 0;
 }
 
 export async function fetchSource(): Promise<{url: string; content: string}> {
@@ -50,13 +56,19 @@ export async function fetchSource(): Promise<{url: string; content: string}> {
 
 /**
  * Downloads and parses the docs. Concurrent callers share a single in-flight
- * download instead of each fetching (and parsing) the whole file.
+ * download instead of each fetching (and parsing) the whole file, and a failed
+ * attempt is logged once rather than by every caller.
  */
 async function loadSource(): Promise<void> {
     inFlightLoad ??= fetchSource()
         .then(({url, content}) => {
             parseContent(content, url);
             state.lastLoadedAt = Date.now();
+        })
+        .catch((error: unknown) => {
+            logError('Failed to load documentation', error);
+
+            throw error;
         })
         .finally(() => {
             inFlightLoad = null;
@@ -66,7 +78,7 @@ async function loadSource(): Promise<void> {
 }
 
 export async function ensureSourceLoaded(): Promise<void> {
-    if (!state.sections.length) {
+    if (!isSourceLoaded()) {
         // Nothing cached yet: callers have to wait for the docs (and see the error if loading fails).
         return loadSource();
     }
@@ -79,9 +91,31 @@ export async function ensureSourceLoaded(): Promise<void> {
     if (isContentStale && !inFlightLoad && now >= nextRetryAt) {
         // Answer from the cache and refresh in the background: a slow or unavailable
         // docs host must neither fail nor delay tool calls while cached docs exist.
-        loadSource().catch((error: unknown) => {
+        loadSource().catch(() => {
             nextRetryAt = Date.now() + RETRY_INTERVAL_MS;
-            logError('Documentation refresh failed, serving cached docs', error);
+            logInfo(
+                `Serving cached documentation, next refresh attempt in ${RETRY_INTERVAL_MS / 60_000} min`,
+            );
         });
     }
+}
+
+/**
+ * Starts loading the docs without blocking the caller. With `retry`, a failed
+ * load is repeated every `retryMs` until it succeeds, so readiness recovers
+ * without traffic.
+ */
+export function preloadSource({
+    retry,
+    retryMs = PRELOAD_RETRY_MS,
+}: {
+    retry: boolean;
+    retryMs?: number;
+}): void {
+    ensureSourceLoaded().catch(() => {
+        // The failure is already logged by loadSource()
+        if (retry) {
+            setTimeout(() => preloadSource({retry, retryMs}), retryMs).unref();
+        }
+    });
 }

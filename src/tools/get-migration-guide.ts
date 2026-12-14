@@ -4,6 +4,7 @@ import {z} from 'zod';
 import {ensureSourceLoaded} from '../server/fetch.js';
 import {state} from '../server/server.js';
 import {parseMigrationGuide} from '../utils/extract-migration-guide.js';
+import {toolSchema} from './tool-schema.js';
 
 export function registerGetMigrationGuideTool(server: McpServer): void {
     server.registerTool(
@@ -12,8 +13,8 @@ export function registerGetMigrationGuideTool(server: McpServer): void {
             title: 'Get Migration Guide',
             description:
                 'Returns the complete Migration Guide for Taiga UI updates. Includes step-by-step migration instructions, troubleshooting, and common issues. Call this tool when you need to migrate between Taiga UI versions.',
-            inputSchema: z.object({}),
-            outputSchema: z.object({
+            inputSchema: toolSchema({}),
+            outputSchema: toolSchema({
                 title: z.string(),
                 introduction: z.array(z.string()),
                 sections: z.array(
@@ -38,7 +39,9 @@ export function registerGetMigrationGuideTool(server: McpServer): void {
             await ensureSourceLoaded();
 
             if (!state.migrationGuide?.trim()) {
+                // An error result: a success result would have to match the output schema
                 return {
+                    isError: true,
                     content: [
                         {
                             type: 'text',

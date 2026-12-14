@@ -5,12 +5,15 @@ import {toNodeHandler} from '@modelcontextprotocol/node';
 import {createMcpHandler} from '@modelcontextprotocol/server';
 import {serveStdio} from '@modelcontextprotocol/server/stdio';
 
-import {ensureSourceLoaded, setSourceUrl} from './server/fetch.js';
+import {isSourceLoaded, preloadSource, setSourceUrl} from './server/fetch.js';
 import {buildServer} from './server/server.js';
 import {logError} from './utils/logger.js';
 
 // How long in-flight HTTP requests may take to finish on SIGTERM/SIGINT
 const SHUTDOWN_GRACE_MS = 5_000;
+// Longer than the idle timeout of the proxies in front (gateway, ingress, load balancer):
+// the proxy must close idle connections first, or it may reuse one being closed and answer 502
+const KEEP_ALIVE_TIMEOUT_MS = 65_000;
 
 type Transport = 'http' | 'stdio';
 
@@ -172,23 +175,36 @@ async function main(): Promise<void> {
 
     // Warm the docs cache without blocking startup: the transport is up at once
     // (HTTP health probes pass even when the docs host is slow), and the first
-    // tool call awaits the same in-flight download.
-    ensureSourceLoaded().catch((error: unknown) => {
-        logError('Initial source load failed', error);
-    });
+    // tool call awaits the same in-flight download. The HTTP server keeps
+    // retrying a failed load, so /ready recovers without traffic.
+    preloadSource({retry: config.transport === 'http'});
+
+    const onerror = (error: Error): void => {
+        logError('MCP request failed', error);
+    };
 
     if (config.transport === 'http') {
         // Stateless per-request handler: a fresh server instance per request,
         // no session affinity needed — required for AI Tools Hub (SEP-2575).
-        const handler = createMcpHandler(() => buildServer(sourceUrl));
-        const nodeHandler = toNodeHandler(handler);
+        const handler = createMcpHandler(() => buildServer(sourceUrl), {onerror});
+        const nodeHandler = toNodeHandler(handler, {onerror});
 
         const server = createServer((req, res) => {
             const path = (req.url ?? '/').split('?')[0];
 
-            if (path === '/health' || path === '/ready') {
+            if (path === '/health') {
                 res.writeHead(200, {'Content-Type': 'text/plain'});
                 res.end('ok');
+
+                return;
+            }
+
+            if (path === '/ready') {
+                // Not ready until the docs are loaded: tool calls would only fail
+                const ready = isSourceLoaded();
+
+                res.writeHead(ready ? 200 : 503, {'Content-Type': 'text/plain'});
+                res.end(ready ? 'ok' : 'documentation not loaded');
 
                 return;
             }
@@ -204,6 +220,9 @@ async function main(): Promise<void> {
             res.writeHead(404);
             res.end('Not Found');
         });
+
+        server.keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS;
+        server.headersTimeout = KEEP_ALIVE_TIMEOUT_MS + 1_000;
 
         server.on('error', (error) => {
             console.error(`HTTP server error: ${error.message}`);
@@ -252,7 +271,7 @@ async function main(): Promise<void> {
         process.on('SIGINT', shutdown);
         process.on('SIGTERM', shutdown);
     } else {
-        serveStdio(() => buildServer(sourceUrl));
+        serveStdio(() => buildServer(sourceUrl), {onerror});
     }
 }
 
