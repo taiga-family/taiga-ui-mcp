@@ -9,6 +9,9 @@ import {ensureSourceLoaded, setSourceUrl} from './server/fetch.js';
 import {buildServer} from './server/server.js';
 import {logError} from './utils/logger.js';
 
+// How long in-flight HTTP requests may take to finish on SIGTERM/SIGINT
+const SHUTDOWN_GRACE_MS = 5_000;
+
 type Transport = 'http' | 'stdio';
 
 interface CliConfig {
@@ -25,6 +28,10 @@ function parsePort(raw: string | undefined): number {
     return Number.isInteger(port) && port > 0 && port <= 65535 ? port : 8080;
 }
 
+function normalizeEndpoint(path: string): string {
+    return path.startsWith('/') ? path : `/${path}`;
+}
+
 function parseCliArgs(): CliConfig {
     const args = process.argv.slice(2);
 
@@ -32,7 +39,7 @@ function parseCliArgs(): CliConfig {
         transport: 'stdio',
         port: parsePort(process.env.PORT),
         host: process.env.HOST || '0.0.0.0',
-        endpoint: process.env.MCP_ENDPOINT || '/mcp',
+        endpoint: normalizeEndpoint(process.env.MCP_ENDPOINT || '/mcp'),
     };
 
     const takeValue = (index: number): string | undefined => args[index];
@@ -83,7 +90,7 @@ function parseCliArgs(): CliConfig {
             const value = takeValue(i + 1);
 
             if (value) {
-                config.endpoint = value.startsWith('/') ? value : `/${value}`;
+                config.endpoint = normalizeEndpoint(value);
             }
 
             i++;
@@ -198,18 +205,44 @@ async function main(): Promise<void> {
             res.end('Not Found');
         });
 
-        server.listen(config.port, config.host);
-        console.warn(
-            `MCP server listening on http://${config.host}:${config.port}${config.endpoint}`,
-        );
+        server.on('error', (error) => {
+            console.error(`HTTP server error: ${error.message}`);
+            process.exit(1);
+        });
+
+        server.listen(config.port, config.host, () => {
+            console.warn(
+                `MCP server listening on http://${config.host}:${config.port}${config.endpoint}`,
+            );
+        });
+
+        let shuttingDown = false;
 
         const shutdown = (): void => {
-            void handler
-                .close()
-                .then(() => {
-                    server.close();
-                    process.exit(0);
-                })
+            if (shuttingDown) {
+                // A second signal (e.g. Ctrl+C twice) skips the grace period
+                process.exit(1);
+            }
+
+            shuttingDown = true;
+
+            // Stop accepting connections and let in-flight requests finish first:
+            // a closed MCP handler rejects every request, so it is closed last.
+            const drained = new Promise<void>((resolve) => {
+                server.close(() => resolve());
+            });
+
+            // Connections that were busy when closing started become idle after their
+            // response: drop them right away instead of waiting for the keep-alive timeout
+            setInterval(() => server.closeIdleConnections(), 50).unref();
+
+            const gracePeriod = new Promise<void>((resolve) => {
+                setTimeout(resolve, SHUTDOWN_GRACE_MS).unref();
+            });
+
+            Promise.race([drained, gracePeriod])
+                .then(async () => handler.close())
+                .then(() => process.exit(0))
                 .catch((error: unknown) => {
                     console.error('Shutdown failed:', error);
                     process.exit(1);
