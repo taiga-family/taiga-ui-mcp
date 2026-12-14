@@ -5,7 +5,7 @@ import {toNodeHandler} from '@modelcontextprotocol/node';
 import {createMcpHandler} from '@modelcontextprotocol/server';
 import {serveStdio} from '@modelcontextprotocol/server/stdio';
 
-import {ensureSourceLoaded} from './server/fetch.js';
+import {ensureSourceLoaded, setSourceUrl} from './server/fetch.js';
 import {buildServer} from './server/server.js';
 import {logError} from './utils/logger.js';
 
@@ -161,11 +161,14 @@ async function main(): Promise<void> {
         process.exit(1);
     }
 
-    try {
-        await ensureSourceLoaded();
-    } catch (error) {
+    setSourceUrl(sourceUrl);
+
+    // Warm the docs cache without blocking startup: the transport is up at once
+    // (HTTP health probes pass even when the docs host is slow), and the first
+    // tool call awaits the same in-flight download.
+    ensureSourceLoaded().catch((error: unknown) => {
         logError('Initial source load failed', error);
-    }
+    });
 
     if (config.transport === 'http') {
         // Stateless per-request handler: a fresh server instance per request,
