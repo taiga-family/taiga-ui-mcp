@@ -5,7 +5,6 @@ import {ensureSourceLoaded} from '../server/fetch.js';
 import {buildQueryResults} from '../utils/query-results.js';
 import {toolSchema} from './tool-schema.js';
 
-// Every match returns a whole documentation section: bound the work and the response per call
 const MAX_NAMES = 20;
 const MAX_NAME_LENGTH = 100;
 

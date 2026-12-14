@@ -23,7 +23,7 @@ RUN npm ci --omit=dev --ignore-scripts
 
 COPY --from=build /app/dist/ ./dist/
 
-# The image's unprivileged `node` user; numeric so `runAsNonRoot` can verify it
+# The node user, numeric so that runAsNonRoot can verify it
 USER 1000
 
 EXPOSE 8080

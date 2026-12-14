@@ -21,7 +21,6 @@ function doc(...components: string[]): string {
     ].join('\n');
 }
 
-/** A `fetch` implementation answering every call with a fresh response. */
 function serve(body: string, status = 200): () => Promise<Response> {
     return async () => Promise.resolve(new Response(body, {status}));
 }

@@ -71,7 +71,6 @@ export function startHttpServer(port: number, sourceUrl: string): RunningServer 
     return {child, port, output: () => output};
 }
 
-/** Polls a probe until it answers 200. */
 export async function waitForProbe(port: number, path: string): Promise<void> {
     for (let attempt = 0; attempt < 100; attempt++) {
         try {
@@ -90,7 +89,6 @@ export async function waitForProbe(port: number, path: string): Promise<void> {
     assert.fail(`${path} did not answer 200`);
 }
 
-/** Sends one stateless JSON-RPC request to the MCP endpoint. */
 export async function rpc(
     port: number,
     method: string,
@@ -107,7 +105,6 @@ export async function rpc(
     });
 
     const text = await response.text();
-    // Responses come either as JSON or as a single SSE `data:` event
     const data = text.split('\n').find((line) => line.startsWith('data:'));
 
     return {

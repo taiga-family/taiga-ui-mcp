@@ -39,7 +39,6 @@ export function registerGetMigrationGuideTool(server: McpServer): void {
             await ensureSourceLoaded();
 
             if (!state.migrationGuide?.trim()) {
-                // An error result: a success result would have to match the output schema
                 return {
                     isError: true,
                     content: [

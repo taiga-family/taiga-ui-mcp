@@ -99,7 +99,6 @@ describe('server startup (stdio)', () => {
                 const response = await initialize(child);
 
                 assert.equal(response.result?.serverInfo?.name, 'taiga-ui-mcp');
-                // The download really started and is still hanging
                 assert.equal(await docsRequested, '/llms-full.txt');
             } finally {
                 child.kill('SIGKILL');

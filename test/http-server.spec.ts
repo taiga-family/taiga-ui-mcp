@@ -169,7 +169,7 @@ describe('HTTP server lifecycle', () => {
                 const [code] = await once(child, 'exit');
 
                 assert.equal(code, 0);
-                // Exits right after the last response, not at the end of the grace period
+                // Promptly, not after the 5 s grace period
                 assert.ok(Date.now() - answeredAt < 3_000);
             } finally {
                 child.kill('SIGKILL');

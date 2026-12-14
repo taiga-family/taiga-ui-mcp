@@ -9,10 +9,8 @@ import {isSourceLoaded, preloadSource, setSourceUrl} from './server/fetch.js';
 import {buildServer} from './server/server.js';
 import {logError} from './utils/logger.js';
 
-// How long in-flight HTTP requests may take to finish on SIGTERM/SIGINT
 const SHUTDOWN_GRACE_MS = 5_000;
-// Longer than the idle timeout of the proxies in front (gateway, ingress, load balancer):
-// the proxy must close idle connections first, or it may reuse one being closed and answer 502
+// Must exceed the idle timeout of proxies in front, or they may reuse a closing connection (502)
 const KEEP_ALIVE_TIMEOUT_MS = 65_000;
 
 type Transport = 'http' | 'stdio';
@@ -173,10 +171,6 @@ async function main(): Promise<void> {
 
     setSourceUrl(sourceUrl);
 
-    // Warm the docs cache without blocking startup: the transport is up at once
-    // (HTTP health probes pass even when the docs host is slow), and the first
-    // tool call awaits the same in-flight download. The HTTP server keeps
-    // retrying a failed load, so /ready recovers without traffic.
     preloadSource({retry: config.transport === 'http'});
 
     const onerror = (error: Error): void => {
@@ -200,7 +194,6 @@ async function main(): Promise<void> {
             }
 
             if (path === '/ready') {
-                // Not ready until the docs are loaded: tool calls would only fail
                 const ready = isSourceLoaded();
 
                 res.writeHead(ready ? 200 : 503, {'Content-Type': 'text/plain'});
@@ -239,20 +232,17 @@ async function main(): Promise<void> {
 
         const shutdown = (): void => {
             if (shuttingDown) {
-                // A second signal (e.g. Ctrl+C twice) skips the grace period
                 process.exit(1);
             }
 
             shuttingDown = true;
 
-            // Stop accepting connections and let in-flight requests finish first:
-            // a closed MCP handler rejects every request, so it is closed last.
+            // A closed MCP handler rejects every request: close it after in-flight requests finish
             const drained = new Promise<void>((resolve) => {
                 server.close(() => resolve());
             });
 
-            // Connections that were busy when closing started become idle after their
-            // response: drop them right away instead of waiting for the keep-alive timeout
+            // Drop connections as soon as they go idle instead of after the keep-alive timeout
             setInterval(() => server.closeIdleConnections(), 50).unref();
 
             const gracePeriod = new Promise<void>((resolve) => {
