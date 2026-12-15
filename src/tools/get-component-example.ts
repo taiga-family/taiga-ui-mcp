@@ -3,16 +3,24 @@ import {z} from 'zod';
 
 import {ensureSourceLoaded} from '../server/fetch.js';
 import {buildQueryResults} from '../utils/query-results.js';
+import {toolSchema} from './tool-schema.js';
+
+const MAX_NAMES = 20;
+const MAX_NAME_LENGTH = 100;
 
 export function registerGetComponentExampleTool(server: McpServer): void {
     server.registerTool(
         'get_component_example',
         {
             title: 'Get Component Example',
-            description:
-                'Return section-related content snippets (formerly examples) for specified documentation section name(s). The presence of id indicates a successful match.',
-            inputSchema: z.object({names: z.array(z.string().min(2)).min(1)}),
-            outputSchema: z.object({
+            description: `Return section-related content snippets (formerly examples) for specified documentation section name(s). The presence of id indicates a successful match. Accepts up to ${MAX_NAMES} names per call.`,
+            inputSchema: toolSchema({
+                names: z
+                    .array(z.string().min(2).max(MAX_NAME_LENGTH))
+                    .min(1)
+                    .max(MAX_NAMES),
+            }),
+            outputSchema: toolSchema({
                 results: z.array(
                     z.object({
                         query: z.string(),

@@ -8,6 +8,7 @@ import {
     parseHeaderSections,
     type Subsection,
 } from '../utils/extract-header.js';
+import {toolSchema} from './tool-schema.js';
 
 interface OverviewOutput {
     title: string;
@@ -39,8 +40,8 @@ export function registerGetOverviewTool(server: McpServer): void {
             title: 'Get Documentation Overview',
             description:
                 'Call this tool FIRST to retrieve the fully structured documentation header as JSON. Returns hierarchical sections with parsed content (no raw markdown). Includes installation instructions, critical notices, and subsections with their content and code blocks. This provides essential context before exploring specific components.',
-            inputSchema: z.object({}),
-            outputSchema: z.object({
+            inputSchema: toolSchema({}),
+            outputSchema: toolSchema({
                 title: z.string(),
                 sections: z.array(
                     z.object({

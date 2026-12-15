@@ -21,10 +21,6 @@ export const state: IndexState = {
     lastLoadedAt: undefined,
 };
 
-/**
- * Builds a Taiga UI MCP server. A pure factory without side effects — used by
- * both HTTP (stateless per-request) and stdio transports, and by tests.
- */
 export function buildServer(sourceUrl: string): McpServer {
     setSourceUrl(sourceUrl);
 

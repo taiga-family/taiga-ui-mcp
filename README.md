@@ -18,7 +18,7 @@ development workflow.
 
 ### Requirements
 
-- Node.js 20 or newer
+- Node.js 20.10 or newer
 - VS Code, Cursor, Windsurf, Claude Desktop, Goose or any other MCP client
 
 ### Getting started
@@ -103,9 +103,21 @@ node dist/index.js \
 - `--host` / `--port` — bind host/port (defaults `0.0.0.0` / `$PORT` or `8080`).
 - `SOURCE_URL`, `PORT`, `HOST`, `MCP_ENDPOINT` env vars are honored as alternatives.
 
-In HTTP mode the server also exposes `/health` and `/ready` probes (return `ok`) for container orchestration.
+In HTTP mode the server also exposes probes for container orchestration: `/health` (liveness) always returns `ok`, and
+`/ready` (readiness) returns `503` until the documentation is loaded, then `ok`. A failed load is retried every 30
+seconds; once loaded, the documentation is refreshed every 6 hours and the cached copy keeps being served if a refresh
+fails. On `SIGTERM`/`SIGINT` the server stops accepting connections and lets in-flight requests finish (for up to 5
+seconds) before exiting.
 
-A Dockerfile is included for containerized deployment; it runs the HTTP mode by default.
+A Dockerfile is included for containerized deployment. The image runs the HTTP mode on port `8080` as the unprivileged
+`node` user (UID `1000`) and reads the documentation from `https://taiga-ui.dev/llms-full.txt` unless `SOURCE_URL` is
+set:
+
+```bash
+docker build -t taiga-ui-mcp .
+docker run --rm -p 8080:8080 taiga-ui-mcp
+docker run --rm -p 8080:8080 -e SOURCE_URL=https://taiga-ui.dev/v4/llms-full.txt taiga-ui-mcp
+```
 
 #### Removing the server
 

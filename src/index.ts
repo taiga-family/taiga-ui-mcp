@@ -5,9 +5,13 @@ import {toNodeHandler} from '@modelcontextprotocol/node';
 import {createMcpHandler} from '@modelcontextprotocol/server';
 import {serveStdio} from '@modelcontextprotocol/server/stdio';
 
-import {ensureSourceLoaded} from './server/fetch.js';
+import {isSourceLoaded, preloadSource, setSourceUrl} from './server/fetch.js';
 import {buildServer} from './server/server.js';
 import {logError} from './utils/logger.js';
+
+const SHUTDOWN_GRACE_MS = 5_000;
+// Must exceed the idle timeout of proxies in front, or they may reuse a closing connection (502)
+const KEEP_ALIVE_TIMEOUT_MS = 65_000;
 
 type Transport = 'http' | 'stdio';
 
@@ -25,6 +29,10 @@ function parsePort(raw: string | undefined): number {
     return Number.isInteger(port) && port > 0 && port <= 65535 ? port : 8080;
 }
 
+function normalizeEndpoint(path: string): string {
+    return path.startsWith('/') ? path : `/${path}`;
+}
+
 function parseCliArgs(): CliConfig {
     const args = process.argv.slice(2);
 
@@ -32,7 +40,7 @@ function parseCliArgs(): CliConfig {
         transport: 'stdio',
         port: parsePort(process.env.PORT),
         host: process.env.HOST || '0.0.0.0',
-        endpoint: process.env.MCP_ENDPOINT || '/mcp',
+        endpoint: normalizeEndpoint(process.env.MCP_ENDPOINT || '/mcp'),
     };
 
     const takeValue = (index: number): string | undefined => args[index];
@@ -83,7 +91,7 @@ function parseCliArgs(): CliConfig {
             const value = takeValue(i + 1);
 
             if (value) {
-                config.endpoint = value.startsWith('/') ? value : `/${value}`;
+                config.endpoint = normalizeEndpoint(value);
             }
 
             i++;
@@ -161,24 +169,35 @@ async function main(): Promise<void> {
         process.exit(1);
     }
 
-    try {
-        await ensureSourceLoaded();
-    } catch (error) {
-        logError('Initial source load failed', error);
-    }
+    setSourceUrl(sourceUrl);
+
+    preloadSource({retry: config.transport === 'http'});
+
+    const onerror = (error: Error): void => {
+        logError('MCP request failed', error);
+    };
 
     if (config.transport === 'http') {
         // Stateless per-request handler: a fresh server instance per request,
         // no session affinity needed — required for AI Tools Hub (SEP-2575).
-        const handler = createMcpHandler(() => buildServer(sourceUrl));
-        const nodeHandler = toNodeHandler(handler);
+        const handler = createMcpHandler(() => buildServer(sourceUrl), {onerror});
+        const nodeHandler = toNodeHandler(handler, {onerror});
 
         const server = createServer((req, res) => {
             const path = (req.url ?? '/').split('?')[0];
 
-            if (path === '/health' || path === '/ready') {
+            if (path === '/health') {
                 res.writeHead(200, {'Content-Type': 'text/plain'});
                 res.end('ok');
+
+                return;
+            }
+
+            if (path === '/ready') {
+                const ready = isSourceLoaded();
+
+                res.writeHead(ready ? 200 : 503, {'Content-Type': 'text/plain'});
+                res.end(ready ? 'ok' : 'documentation not loaded');
 
                 return;
             }
@@ -195,18 +214,44 @@ async function main(): Promise<void> {
             res.end('Not Found');
         });
 
-        server.listen(config.port, config.host);
-        console.warn(
-            `MCP server listening on http://${config.host}:${config.port}${config.endpoint}`,
-        );
+        server.keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS;
+        server.headersTimeout = KEEP_ALIVE_TIMEOUT_MS + 1_000;
+
+        server.on('error', (error) => {
+            console.error(`HTTP server error: ${error.message}`);
+            process.exit(1);
+        });
+
+        server.listen(config.port, config.host, () => {
+            console.warn(
+                `MCP server listening on http://${config.host}:${config.port}${config.endpoint}`,
+            );
+        });
+
+        let shuttingDown = false;
 
         const shutdown = (): void => {
-            void handler
-                .close()
-                .then(() => {
-                    server.close();
-                    process.exit(0);
-                })
+            if (shuttingDown) {
+                process.exit(1);
+            }
+
+            shuttingDown = true;
+
+            // A closed MCP handler rejects every request: close it after in-flight requests finish
+            const drained = new Promise<void>((resolve) => {
+                server.close(() => resolve());
+            });
+
+            // Drop connections as soon as they go idle instead of after the keep-alive timeout
+            setInterval(() => server.closeIdleConnections(), 50).unref();
+
+            const gracePeriod = new Promise<void>((resolve) => {
+                setTimeout(resolve, SHUTDOWN_GRACE_MS).unref();
+            });
+
+            Promise.race([drained, gracePeriod])
+                .then(async () => handler.close())
+                .then(() => process.exit(0))
                 .catch((error: unknown) => {
                     console.error('Shutdown failed:', error);
                     process.exit(1);
@@ -216,7 +261,7 @@ async function main(): Promise<void> {
         process.on('SIGINT', shutdown);
         process.on('SIGTERM', shutdown);
     } else {
-        serveStdio(() => buildServer(sourceUrl));
+        serveStdio(() => buildServer(sourceUrl), {onerror});
     }
 }
 
