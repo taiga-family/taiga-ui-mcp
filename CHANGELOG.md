@@ -1,3 +1,15 @@
+### [0.5.0](https://github.com/taiga-family/taiga-ui-mcp/compare/v0.4.1...v0.5.0) (2026-12-15)
+
+### 🚀 Features
+
+- stateless Streamable HTTP transport for AI Tools Hub ([#250](https://github.com/taiga-family/taiga-ui-mcp/pull/250))
+  [(b56723b)](https://github.com/taiga-family/taiga-ui-mcp/commit/b56723befc209f0f86fa0257bfb8619b673a8059)
+
+### 🐞 Bug Fixes
+
+- production readiness of the HTTP transport and tools ([#257](https://github.com/taiga-family/taiga-ui-mcp/pull/257))
+  [(777ab2a)](https://github.com/taiga-family/taiga-ui-mcp/commit/777ab2aaa86f6b2ad3d6d4cef5e02b7573a15179)
+
 ### [0.4.1](https://github.com/taiga-family/taiga-ui-mcp/compare/v0.4.0...v0.4.1) (2026-10-29)
 
 This release contains internal technical improvements only. No changes to functionality, UI, or APIs.
